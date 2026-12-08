@@ -2,8 +2,8 @@
 import { createClient } from
 "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 
-const URL = "YOUR_SUPABASE_URL";
-const KEY = "YOUR_PUBLISHABLE_KEY";
+const URL = "sb_publishable_Z7brs090YBr5PlWddCrHuQ__FMYZjv0";
+const KEY = "sb_publishable_Z7brs090YBr5PlWddCrHuQ__FMYZjv0";
 
 export function connect(role) {
     return createClient(URL, KEY, {
