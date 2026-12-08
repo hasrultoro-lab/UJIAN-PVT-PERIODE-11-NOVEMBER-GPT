@@ -1,0 +1,747 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jago Inggris.id | Tutor Assessment Center</title>
+<link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+<header>
+    <div class="topbar">
+        <img class="logo" src="logo.png" alt="Jago Inggris.id">
+        <span class="badge">TUTOR CENTER</span>
+    </div>
+</header>
+
+<main id="app" class="container">
+    <section class="card">
+        Checking tutor authentication...
+    </section>
+</main>
+
+<footer>Jago Inggris.id · Tutor Assessment Center</footer>
+
+<script type="module">
+
+import {
+    connect,QUESTIONS,PARTS,ROMAN,LETTERS,
+    esc,countAnswers,dateText,answerText,downloadJSON
+} from "./common.js";
+
+const $=id=>document.getElementById(id);
+const app=$("app");
+
+let db;
+let submissions=[];
+let reviews={};
+let active=null;
+
+function login(message="") {
+    submissions=[];
+    reviews={};
+    active=null;
+
+    app.innerHTML=`
+        <section class="hero">
+            <span class="eyebrow">AUTHORIZED ACCESS</span>
+            <h1>Tutor Assessment<br>Center.</h1>
+            <p>Review student examinations and provide feedback.</p>
+        </section>
+
+        <section class="card login-card">
+            <span class="badge">TUTOR LOGIN</span>
+
+            <h2 style="margin-top:20px">Welcome, Tutor!</h2>
+
+            <p class="muted">
+                Sign in using your authorized tutor account.
+            </p>
+
+            <form id="loginForm">
+
+                <label for="email">Email Address</label>
+                <input id="email"
+                    type="email"
+                    autocomplete="username"
+                    required>
+
+                <label for="password">Password</label>
+                <input id="password"
+                    type="password"
+                    autocomplete="current-password"
+                    required>
+
+                <p id="loginError" class="error" role="alert">
+                    ${esc(message)}
+                </p>
+
+                <button class="orange full"
+                    id="loginButton" type="submit">
+                    SIGN IN →
+                </button>
+            </form>
+
+            <p class="muted center">
+                Authorized tutors only.
+            </p>
+        </section>
+    `;
+
+    $("loginForm").onsubmit=async e=>{
+        e.preventDefault();
+
+        $("loginButton").disabled=true;
+        $("loginButton").textContent="Signing in...";
+
+        try {
+            const {error}=await db.auth.signInWithPassword({
+                email:$("email").value.trim(),
+                password:$("password").value
+            });
+
+            if(error) throw error;
+
+            $("password").value="";
+
+            await verifyTutor();
+            await dashboard();
+
+        } catch(error) {
+            login(error.message);
+        }
+    };
+}
+
+async function verifyTutor() {
+    const {data,error}=await db.auth.getUser();
+
+    if(error || !data.user) {
+        throw new Error("Please sign in first.");
+    }
+
+    const membership=await db
+        .from("exam_tutors")
+        .select("user_id")
+        .eq("user_id",data.user.id)
+        .maybeSingle();
+
+    if(membership.error) throw membership.error;
+
+    if(!membership.data) {
+        await db.auth.signOut();
+
+        throw new Error(
+            "Access denied. Your account is not an authorized tutor."
+        );
+    }
+
+    return data.user;
+}
+
+async function fetchAll(table,orderColumn) {
+    let result=[];
+    const pageSize=200;
+
+    for(let start=0;;start+=pageSize) {
+        const {data,error}=await db
+            .from(table)
+            .select("*")
+            .order(orderColumn,{ascending:false})
+            .range(start,start+pageSize-1);
+
+        if(error) throw error;
+
+        result.push(...data);
+
+        if(data.length<pageSize) break;
+    }
+
+    return result;
+}
+
+async function dashboard() {
+    active=null;
+
+    app.innerHTML=`
+        <section class="card">
+            <h2>Loading student submissions...</h2>
+        </section>
+    `;
+
+    try {
+        const user=await verifyTutor();
+
+        const clock=await db.rpc("exam_server_time");
+
+        if(clock.error) throw clock.error;
+
+        const now=Date.parse(clock.data);
+
+        const [attempts,assessmentList]=await Promise.all([
+            fetchAll("exam_attempts","started_at"),
+            fetchAll("exam_reviews","updated_at")
+        ]);
+
+        submissions=attempts.filter(r=>
+            r.submitted_at || Date.parse(r.deadline)<=now
+        );
+
+        reviews=Object.fromEntries(
+            assessmentList.map(r=>[r.attempt_id,r])
+        );
+
+        const published=submissions.filter(
+            r=>reviews[r.id]?.published
+        ).length;
+
+        app.innerHTML=`
+            <section class="hero">
+                <span class="eyebrow">JAGO INGGRIS.ID</span>
+                <h1>Tutor Assessment Center.</h1>
+                <p>Signed in as ${esc(user.email)}</p>
+
+                <div class="actions">
+                    <button class="secondary" id="refresh">
+                        Refresh Submissions
+                    </button>
+
+                    <button class="orange" id="logout">
+                        Sign Out
+                    </button>
+                </div>
+            </section>
+
+            <div class="stats">
+                <div class="stat">
+                    <strong>${submissions.length}</strong>
+                    <small>Total completed</small>
+                </div>
+
+                <div class="stat">
+                    <strong>${submissions.length-published}</strong>
+                    <small>Awaiting publication</small>
+                </div>
+
+                <div class="stat">
+                    <strong>${published}</strong>
+                    <small>Feedback published</small>
+                </div>
+            </div>
+
+            <section class="card">
+
+                <h2>Student Submissions</h2>
+
+                <label for="search">Search Student</label>
+
+                <input id="search"
+                    placeholder="Search student name or class">
+
+                <div class="form-grid">
+
+                    <div>
+                        <label for="classFilter">Class</label>
+                        <select id="classFilter">
+                            <option value="">All classes</option>
+
+                            ${[...new Set(submissions.map(r=>r.class_name))]
+                                .sort()
+                                .map(c=>`
+                                    <option value="${esc(c)}">
+                                        ${esc(c)}
+                                    </option>
+                                `).join("")}
+                        </select>
+                    </div>
+
+                    <div>
+                        <label for="statusFilter">Status</label>
+                        <select id="statusFilter">
+                            <option value="">All statuses</option>
+                            <option value="pending">Awaiting Review</option>
+                            <option value="draft">Assessment Draft</option>
+                            <option value="published">Published</option>
+                        </select>
+                    </div>
+
+                </div>
+
+                <p id="resultCount" class="muted"></p>
+                <div id="studentList"></div>
+
+            </section>
+        `;
+
+        $("search").oninput=renderStudents;
+        $("classFilter").onchange=renderStudents;
+        $("statusFilter").onchange=renderStudents;
+        $("refresh").onclick=dashboard;
+        $("logout").onclick=logout;
+
+        renderStudents();
+
+        const requestedId=
+            new URLSearchParams(location.search).get("id");
+
+        if(requestedId && submissions.some(r=>r.id===requestedId)) {
+            openAssessment(requestedId);
+        }
+
+    } catch(error) {
+        app.innerHTML=`
+            <section class="card">
+                <h2>Unable to load dashboard</h2>
+                <p class="error">${esc(error.message)}</p>
+
+                <div class="actions">
+                    <button class="primary" id="retry">Retry</button>
+                    <button class="secondary" id="logout">Sign Out</button>
+                </div>
+            </section>
+        `;
+
+        $("retry").onclick=dashboard;
+        $("logout").onclick=logout;
+    }
+}
+
+function reviewStatus(id) {
+    if(reviews[id]?.published) return "published";
+    if(reviews[id]) return "draft";
+    return "pending";
+}
+
+function renderStudents() {
+    const search=$("search").value.toLowerCase();
+    const selectedClass=$("classFilter").value;
+    const selectedStatus=$("statusFilter").value;
+
+    const filtered=submissions.filter(r=>{
+        const matchesSearch=
+            (r.student_name+" "+r.class_name)
+                .toLowerCase().includes(search);
+
+        const matchesClass=
+            !selectedClass||r.class_name===selectedClass;
+
+        const matchesStatus=
+            !selectedStatus||reviewStatus(r.id)===selectedStatus;
+
+        return matchesSearch&&matchesClass&&matchesStatus;
+    });
+
+    $("resultCount").textContent=filtered.length+" submission(s)";
+
+    $("studentList").innerHTML=filtered.length
+        ?filtered.map(r=>`
+            <div class="student-row">
+
+                <div>
+                    <h3 style="margin-bottom:6px">
+                        ${esc(r.student_name)}
+                    </h3>
+
+                    <p class="muted">
+                        Class: ${esc(r.class_name)}<br>
+
+                        ${esc(dateText(r.submitted_at||r.deadline))}
+                        · ${countAnswers(r.answers)}/41 answered
+                    </p>
+
+                    <span class="badge">
+                        ${reviewStatus(r.id)==="published"
+                            ?"Feedback Published"
+                            :reviewStatus(r.id)==="draft"
+                                ?"Assessment Draft"
+                                :"Awaiting Review"}
+                    </span>
+                </div>
+
+                <button class="primary" data-open="${esc(r.id)}">
+                    View Answers →
+                </button>
+
+            </div>
+        `).join("")
+        :'<p class="center muted">No submissions found.</p>';
+
+    app.querySelectorAll("[data-open]").forEach(b=>{
+        b.onclick=()=>openAssessment(b.dataset.open);
+    });
+}
+
+function openAssessment(id) {
+    active=submissions.find(r=>r.id===id);
+
+    if(!active) return;
+
+    const r=active;
+    const saved=reviews[id]||{};
+    const grades=saved.grades||{};
+
+    app.innerHTML=`
+        <section class="card">
+
+            <div class="actions no-print">
+                <button class="secondary" id="back">
+                    ← Back to Dashboard
+                </button>
+
+                <button class="secondary" id="copyLink">
+                    Copy Secure Review Link
+                </button>
+            </div>
+
+            <h1 style="margin-top:25px">
+                ${esc(r.student_name)}
+            </h1>
+
+            <p class="muted">
+                Class: ${esc(r.class_name)}<br>
+                Started: ${esc(dateText(r.started_at))}<br>
+                Finished: ${esc(dateText(r.submitted_at||r.deadline))}
+            </p>
+
+            <div class="scorebar">
+                <h2 id="totalScore">Total Score: 0/100</h2>
+                <p id="partScores"></p>
+            </div>
+
+            ${!r.submitted_at?`
+                <p class="notice">
+                    Time expired. These are the answers
+                    received by the server before the deadline.
+                </p>
+            `:""}
+
+            ${PARTS.map((p,i)=>`
+                <h2 style="margin-top:35px">
+                    Part ${ROMAN[i]} – ${p}
+                </h2>
+
+                ${QUESTIONS.filter(q=>q.part===i).map(q=>{
+                    const g=grades[q.id]||{};
+
+                    return `
+                        <article class="grade-card">
+
+                            <span class="badge">
+                                Question ${q.n} · ${q.max} points
+                            </span>
+
+                            <p style="white-space:pre-wrap">
+                                <strong>${esc(q.text)}</strong>
+                            </p>
+
+                            ${q.translation?`
+                                <p class="muted">${esc(q.translation)}</p>
+                            `:""}
+
+                            ${q.options?`
+                                <p>${q.options.map((o,j)=>
+                                    LETTERS[j]+". "+esc(o)
+                                ).join("<br>")}</p>
+                            `:""}
+
+                            <label>Student's Answer</label>
+
+                            <div class="answer-box">
+                                ${esc(answerText(q,r.answers[q.id]))}
+                            </div>
+
+                            <label for="score-${q.id}">
+                                Manual Score (0–${q.max})
+                            </label>
+
+                            <input type="number"
+                                class="score-input"
+                                id="score-${q.id}"
+                                min="0" max="${q.max}" step="1"
+                                value="${esc(g.score??"")}">
+
+                            <label for="correction-${q.id}">
+                                Tutor Correction
+                            </label>
+
+                            <textarea id="correction-${q.id}"
+                                rows="2"
+                            >${esc(g.correction||"")}</textarea>
+
+                            <label for="comment-${q.id}">
+                                Individual Feedback
+                            </label>
+
+                            <textarea id="comment-${q.id}"
+                                rows="2"
+                            >${esc(g.comment||"")}</textarea>
+
+                        </article>
+                    `;
+                }).join("")}
+            `).join("")}
+
+            <h2>Overall Feedback</h2>
+
+            <p class="muted">
+                Evaluate grammar accuracy, vocabulary, sentence
+                structure, translation accuracy, writing clarity,
+                strengths and areas for improvement.
+            </p>
+
+            <textarea id="overallFeedback" rows="8"
+                placeholder="Write your feedback here..."
+            >${esc(saved.feedback||"")}</textarea>
+
+            <p id="saveResult" role="status"></p>
+
+            <div class="actions no-print">
+
+                <button class="secondary" id="saveDraft">
+                    Save Assessment
+                </button>
+
+                <button class="orange" id="publish">
+                    Publish Feedback
+                </button>
+
+                <button class="ghost" id="print">
+                    Print Report
+                </button>
+
+                <button class="ghost" id="export">
+                    Export Assessment
+                </button>
+
+            </div>
+
+        </section>
+    `;
+
+    app.querySelectorAll(".score-input").forEach(input=>{
+        input.oninput=calculateScore;
+    });
+
+    $("back").onclick=()=>{
+        if(confirm("Return to dashboard? Save your changes first.")) {
+            history.replaceState(null,"",location.pathname);
+            dashboard();
+        }
+    };
+
+    $("copyLink").onclick=async()=>{
+        const url=new URL(location.href);
+        url.search="";
+        url.searchParams.set("id",id);
+
+        try {
+            await navigator.clipboard.writeText(url.href);
+
+            $("saveResult").textContent=
+                "Review link copied. Tutor authentication is required.";
+
+        } catch {
+            prompt("Copy this tutor-only link:",url.href);
+        }
+    };
+
+    $("saveDraft").onclick=()=>saveAssessment(false);
+
+    $("publish").onclick=()=>{
+        if(confirm("Publish this score and feedback to the student?")) {
+            saveAssessment(true);
+        }
+    };
+
+    $("print").onclick=()=>window.print();
+
+    $("export").onclick=()=>{
+        try {
+            const result=collectGrades(false);
+
+            downloadJSON(
+                "JagoInggris-Assessment-"+r.id+".json",
+                {
+                    student:r.student_name,
+                    class:r.class_name,
+                    submission_id:r.id,
+                    ...result,
+                    feedback:$("overallFeedback").value
+                }
+            );
+
+        } catch(error) {
+            $("saveResult").textContent=error.message;
+        }
+    };
+
+    calculateScore();
+    window.scrollTo(0,0);
+}
+
+function collectGrades(requireComplete) {
+    const grades={};
+    const scores=[0,0,0];
+    let graded=0;
+
+    for(const q of QUESTIONS) {
+
+        const field=$("score-"+q.id);
+        const raw=field.value;
+
+        const score=raw===""?null:Number(raw);
+
+        if(score!==null&&(
+            !Number.isInteger(score)||
+            score<0||
+            score>q.max
+        )) {
+            throw new Error(
+                "Invalid score for "+q.id+
+                ". Maximum: "+q.max
+            );
+        }
+
+        if(requireComplete && score===null) {
+            throw new Error("Please grade all 41 questions.");
+        }
+
+        if(score!==null) {
+            scores[q.part]+=score;
+            graded++;
+        }
+
+        grades[q.id]={
+            score,
+            correction:$("correction-"+q.id).value,
+            comment:$("comment-"+q.id).value
+        };
+    }
+
+    return {
+        grades,
+        scores,
+        graded,
+        total:scores.reduce((a,b)=>a+b,0)
+    };
+}
+
+function calculateScore() {
+    try {
+        const r=collectGrades(false);
+
+        $("totalScore").textContent=
+            "Total Score: "+r.total+"/100";
+
+        $("partScores").textContent=
+            "Part I: "+r.scores[0]+"/30 | "+
+            "Part II: "+r.scores[1]+"/40 | "+
+            "Part III: "+r.scores[2]+"/30 | "+
+            r.graded+"/41 graded";
+
+    } catch(error) {
+        $("partScores").textContent=error.message;
+    }
+}
+
+async function saveAssessment(publish) {
+    if(!active) return;
+
+    const message=$("saveResult");
+    const id=active.id;
+
+    $("saveDraft").disabled=true;
+    $("publish").disabled=true;
+
+    try {
+        await verifyTutor();
+
+        const result=collectGrades(publish);
+
+        const record={
+            attempt_id:id,
+            grades:result.grades,
+            total_score:result.total,
+            feedback:$("overallFeedback").value,
+            published:publish,
+            updated_at:new Date().toISOString()
+        };
+
+        const {data,error}=await db
+            .from("exam_reviews")
+            .upsert(record,{onConflict:"attempt_id"})
+            .select()
+            .single();
+
+        if(error) throw error;
+
+        reviews[id]=data;
+
+        message.textContent=publish
+            ?"Feedback successfully published to the student."
+            :"Assessment saved as a private draft.";
+
+        message.className="muted";
+
+    } catch(error) {
+        message.textContent=error.message;
+        message.className="error";
+
+    } finally {
+        $("saveDraft").disabled=false;
+        $("publish").disabled=false;
+    }
+}
+
+async function logout() {
+    try {
+        const {error}=await db.auth.signOut();
+
+        if(error) throw error;
+
+        history.replaceState(null,"",location.pathname);
+
+        login("You have signed out.");
+
+    } catch(error) {
+        app.innerHTML=`
+            <section class="card">
+                <p class="error">${esc(error.message)}</p>
+                <button class="primary" id="retry">
+                    Retry Sign Out
+                </button>
+            </section>
+        `;
+
+        $("retry").onclick=logout;
+    }
+}
+
+async function initialize() {
+    try {
+        db=connect("tutor");
+
+        const {data,error}=await db.auth.getSession();
+
+        if(error) throw error;
+
+        if(data.session) {
+            await verifyTutor();
+            await dashboard();
+        } else {
+            login();
+        }
+
+    } catch(error) {
+        login(error.message);
+    }
+}
+
+initialize();
+
+</script>
+</body>
+</html>
